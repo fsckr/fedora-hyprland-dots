@@ -1,0 +1,16 @@
+[Unit]
+Description=Per-workspace video wallpaper swapper (Hyprland + DMS mpvpaper)
+Documentation=man:we-wallpaper
+After=graphical-session.target hyprland-session.target dms.service
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/we-wallpaper-ws
+Restart=on-failure
+RestartSec=3
+# mpv IPC sockets live in /tmp by default (WE_MPV_SOCK_DIR overrides)
+Environment=WE_MPV_SOCK_DIR=/tmp
+
+[Install]
+WantedBy=graphical-session.target

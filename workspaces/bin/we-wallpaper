@@ -1,0 +1,346 @@
+#!/usr/bin/env bash
+# we-wallpaper — pick a VIDEO wallpaper and apply it via the DankMaterialShell
+# mpvpaperWallpaper plugin (NOT the image-only `dms ipc call wallpaper set`,
+# which feeds matugen an .mp4 and triggers "Theme Worker Failed").
+#
+# Apply works by writing the chosen path into the plugin's monitorPaths in
+# plugin_settings.json, then restarting dms.service so DMS re-reads it from disk.
+# DMS holds plugin settings in memory and clobbers external edits otherwise;
+# `dms ipc call plugins reload` reloads QML code, NOT settings — a service
+# restart is what actually makes a new path take effect.
+#
+# Usage:
+#   we-wallpaper                 # rofi picker -> set on ALL connected monitors
+#   we-wallpaper -m DP-2         # rofi picker -> set on one monitor only
+#   we-wallpaper --set <path>    # apply a video non-interactively (used by .desktop)
+#   we-wallpaper --set-ws <path> # live-set CURRENT workspace + persist (used by qs picker)
+#   we-wallpaper --desktop       # (re)generate launcher entries + thumbnails
+#   we-wallpaper -t              # print "title <tab> path" and exit (no picker)
+#   we-wallpaper --sync          # copy new WE videos in + refresh titles + desktop (also -s)
+#   we-wallpaper --refresh       # rebuild title cache only (also -r)
+#   we-wallpaper --ws-setup      # enable per-workspace swapper (mpv IPC + systemd service)
+set -euo pipefail
+
+DIR="${WE_WALLPAPER_DIR:-$HOME/Videos/Wallpapers}"
+TITLES="${WE_WALLPAPER_TITLES:-$HOME/.local/share/we-wallpaper-titles.tsv}"
+WORKSHOP="${WE_WORKSHOP_DIR:-$HOME/.local/share/Steam/steamapps/workshop/content/431960}"
+PLUGIN_SETTINGS="${WE_PLUGIN_SETTINGS:-$HOME/.config/DankMaterialShell/plugin_settings.json}"
+MONITOR=""
+
+# Look up the Wallpaper Engine title for a workshop ID (empty if unknown).
+title_for_id() {
+  [ -f "$TITLES" ] || return 0
+  awk -F'\t' -v id="$1" '$1==id {print $2; exit}' "$TITLES"
+}
+
+# Rebuild the <id>\t<title> map from Wallpaper Engine project.json files.
+refresh_titles() {
+  [ -d "$WORKSHOP" ] || { echo "Workshop dir not found: $WORKSHOP" >&2; return 1; }
+  mkdir -p "$(dirname "$TITLES")"
+  local tmp; tmp="$(mktemp)"
+  local d id title
+  for d in "$WORKSHOP"/*/; do
+    id="$(basename "$d")"
+    [ -f "$d/project.json" ] || continue
+    title="$(python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get('title','').replace(chr(9),' ').strip())" "$d/project.json" 2>/dev/null)"
+    [ -n "$title" ] && printf '%s\t%s\n' "$id" "$title" >> "$tmp"
+  done
+  mv "$tmp" "$TITLES"
+  echo "Refreshed $(wc -l < "$TITLES") titles -> $TITLES"
+}
+
+# Copy any new Wallpaper Engine video files into $DIR (prefixed with workshop id),
+# then refresh the title cache. Idempotent: cp -n skips files already present.
+sync_videos() {
+  [ -d "$WORKSHOP" ] || { echo "Workshop dir not found: $WORKSHOP" >&2; return 1; }
+  mkdir -p "$DIR"
+  local new=0 f id base dest
+  while IFS= read -r -d '' f; do
+    id="$(basename "$(dirname "$f")")"   # parent folder = workshop id
+    base="$(basename "$f")"
+    dest="$DIR/${id}_${base}"
+    if [ ! -e "$dest" ]; then
+      cp -n -- "$f" "$dest" && { echo "  + ${id}_${base}"; new=$((new+1)); }
+    fi
+  done < <(find "$WORKSHOP" -type f \
+    \( -iname '*.mp4' -o -iname '*.webm' -o -iname '*.mkv' -o -iname '*.avi' -o -iname '*.mov' \) -print0)
+  echo "Synced $new new video(s) into $DIR"
+  refresh_titles
+  gen_desktop
+}
+
+# Apply a video to the mpvpaperWallpaper plugin, then restart DMS to load it.
+# apply_video <path> [monitor]   (empty monitor = all connected outputs)
+apply_video() {
+  local path="$1" mon="${2:-}"
+  [ -f "$path" ] || { echo "Not a file: $path" >&2; return 1; }
+  [ -f "$PLUGIN_SETTINGS" ] || { echo "No plugin settings: $PLUGIN_SETTINGS" >&2; return 1; }
+
+  local mons
+  if [ -n "$mon" ]; then
+    mons="$mon"
+  else
+    mons="$(hyprctl monitors -j 2>/dev/null | python3 -c 'import json,sys;print("\n".join(m["name"] for m in json.load(sys.stdin)))')"
+  fi
+  [ -n "$mons" ] || { echo "Could not determine monitors" >&2; return 1; }
+
+  cp -f "$PLUGIN_SETTINGS" "$PLUGIN_SETTINGS.bak"
+  WE_PATH="$path" WE_MONS="$mons" python3 - "$PLUGIN_SETTINGS" <<'PY'
+import json, os, sys
+p = sys.argv[1]
+path = os.environ["WE_PATH"]
+mons = os.environ["WE_MONS"].split()
+d = json.load(open(p))
+m = d.setdefault("mpvpaperWallpaper", {})
+m["enabled"] = True
+mp = m.setdefault("monitorPaths", {})
+for mon in mons:
+    mp[mon] = path
+json.dump(d, open(p, "w"), indent=2)
+print("monitorPaths ->", {k: mp[k] for k in mons})
+PY
+
+  echo "Restarting dms.service so it re-reads plugin settings..."
+  systemctl --user restart dms.service
+  echo "Applied: $path  (monitors: $(echo $mons | tr '\n' ' '))"
+}
+
+# Live-set the CURRENT workspace's video via the mpv IPC socket (instant, no
+# DMS restart), re-theme from a frame, and persist the mapping into
+# workspaces.conf so the swapper daemon keeps it. Used by the qs picker.
+# set_ws <path> [monitor]
+set_ws() {
+  local path="$1" mon="${2:-}"
+  [ -f "$path" ] || { echo "Not a file: $path" >&2; return 1; }
+  local sockdir="${WE_MPV_SOCK_DIR:-/tmp}"
+  # default monitor = the focused one
+  if [ -z "$mon" ]; then
+    mon="$(hyprctl activeworkspace -j 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin).get("monitor",""))')"
+  fi
+  [ -n "$mon" ] || mon="$(hyprctl monitors -j 2>/dev/null | python3 -c 'import json,sys;m=json.load(sys.stdin);print(m[0]["name"] if m else "")')"
+  local ws
+  ws="$(hyprctl activeworkspace -j 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin).get("id",""))')"
+  local sock="$sockdir/mpvpaper-$mon.sock"
+
+  # 1) live swap via mpv IPC (no restart) if the socket exists
+  if [ -S "$sock" ]; then
+    WE_SOCK="$sock" WE_PATH="$path" python3 - <<'PY'
+import socket, os, json, time
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(2)
+s.connect(os.environ["WE_SOCK"])
+s.sendall((json.dumps({"command": ["loadfile", os.environ["WE_PATH"]]}) + "\n").encode())
+time.sleep(0.1)
+try: s.recv(4096)
+except Exception: pass
+s.close()
+PY
+    # 2) re-theme from a still frame (per-monitor mode needs setFor)
+    local thumbs="${WE_THUMBS_DIR:-$HOME/.cache/we-wallpaper/thumbs}"
+    local safe; safe="$(printf '%s' "$(basename "$path")" | tr -c 'A-Za-z0-9._-' '_')"
+    local thumb="$thumbs/$safe.png"
+    [ -s "$thumb" ] || { mkdir -p "$thumbs"; ffmpeg -y -ss 3 -i "$path" -vframes 1 -vf "scale=512:-2" "$thumb" >/dev/null 2>&1 || true; }
+    [ -s "$thumb" ] && dms ipc call wallpaper setFor "$mon" "$thumb" >/dev/null 2>&1 || true
+  else
+    # no live socket (swapper not set up): fall back to the restart path
+    apply_video "$path" "$mon"
+  fi
+
+  # 3) persist mapping for this workspace so the daemon keeps it
+  local conf="$HOME/.config/we-wallpaper/workspaces.conf"
+  mkdir -p "$(dirname "$conf")"; touch "$conf"
+  if [ -n "$ws" ]; then
+    WE_CONF="$conf" WE_WS="$ws" WE_PATH="$path" python3 - <<'PY'
+import os
+conf, ws, path = os.environ["WE_CONF"], os.environ["WE_WS"], os.environ["WE_PATH"]
+lines = open(conf).read().splitlines() if os.path.exists(conf) else []
+out, done = [], False
+for ln in lines:
+    if not ln.strip() or ln.lstrip().startswith("#"):
+        out.append(ln); continue
+    key = ln.split("\t", 1)[0].strip() if "\t" in ln else ln.split(None, 1)[0]
+    if key == ws:
+        out.append("%s\t%s" % (ws, path)); done = True
+    else:
+        out.append(ln)
+if not done:
+    out.append("%s\t%s" % (ws, path))
+open(conf, "w").write("\n".join(out) + "\n")
+print("ws %s -> %s" % (ws, os.path.basename(path)))
+PY
+  fi
+  command -v notify-send >/dev/null && notify-send "Wallpaper (ws $ws)" "$(basename "$path")" || true
+}
+
+# Generate a launcher (.desktop) entry per video, each with a video-frame
+# thumbnail as its icon, so the DMS spotlight launcher can pick wallpapers
+# visually (grid view). Exec calls `we-wallpaper --set <path>`.
+gen_desktop() {
+  local apps="${WE_APPS_DIR:-$HOME/.local/share/applications}"
+  local thumbs="${WE_THUMBS_DIR:-$HOME/.cache/we-wallpaper/thumbs}"
+  local self; self="$(readlink -f "$0")"
+  mkdir -p "$apps" "$thumbs"
+  command -v ffmpeg >/dev/null || { echo "ffmpeg required for thumbnails" >&2; return 1; }
+
+  # Remove stale entries/thumbs first so deleted videos don't linger.
+  rm -f "$apps"/we-wallpaper-*.desktop
+  local count=0 f base id label thumb desk safe
+  while IFS= read -r f; do
+    base="$(basename "$f")"
+    id="${base%%_*}"
+    label=""
+    case "$id" in [0-9]*) label="$(title_for_id "$id")" ;; esac
+    [ -n "$label" ] || { label="${base%.*}"; label="${label#[0-9]*_}"; }
+    # stable slug for filenames (thumb + desktop share it)
+    safe="$(printf '%s' "$base" | tr -c 'A-Za-z0-9._-' '_')"
+    thumb="$thumbs/$safe.png"
+    # extract a representative frame. Seek to ~25% of duration (capped at 3s)
+    # so short clips don't overshoot the end; fall back to the first frame.
+    # scale width 512, height to nearest even number (-2) for odd-dim sources.
+    if [ ! -s "$thumb" ] || [ "$f" -nt "$thumb" ]; then
+      local dur ts
+      dur="$(ffprobe -v error -select_streams v:0 -show_entries format=duration \
+             -of default=nw=1:nk=1 "$f" 2>/dev/null | head -1)"
+      case "$dur" in
+        ''|*[!0-9.]*) ts=0 ;;
+        *) ts="$(awk "BEGIN{d=$dur; t=d*0.25; if(t>3)t=3; if(d<1)t=0; printf \"%.2f\", t}")" ;;
+      esac
+      ffmpeg -y -ss "$ts" -i "$f" -vframes 1 -vf "scale=512:-2" "$thumb" >/dev/null 2>&1 \
+        || ffmpeg -y -i "$f" -vframes 1 -vf "scale=512:-2" "$thumb" >/dev/null 2>&1 || true
+    fi
+    desk="$apps/we-wallpaper-$safe.desktop"
+    # .desktop Exec: wrap the path in double quotes and escape the reserved
+    # chars (backslash, double-quote, backtick, dollar) per the XDG spec.
+    local escaped
+    escaped="$(printf '%s' "$f" | sed 's/\\/\\\\/g; s/"/\\"/g; s/`/\\`/g; s/\$/\\$/g')"
+    {
+      printf '[Desktop Entry]\n'
+      printf 'Type=Application\n'
+      printf 'Name=Wallpaper: %s\n' "$label"
+      printf 'Comment=Set video wallpaper\n'
+      printf 'Exec=%s --set "%s"\n' "$self" "$escaped"
+      [ -s "$thumb" ] && printf 'Icon=%s\n' "$thumb" || printf 'Icon=video-x-generic\n'
+      printf 'Terminal=false\n'
+      printf 'Categories=Utility;\n'
+      printf 'Keywords=wallpaper;video;mpvpaper;\n'
+      printf 'NoDisplay=false\n'
+    } > "$desk"
+    count=$((count+1))
+  done < <(find "$DIR" -maxdepth 1 -type f \
+    \( -iname '*.mp4' -o -iname '*.webm' -o -iname '*.mkv' -o -iname '*.avi' -o -iname '*.mov' \) | sort)
+
+  command -v update-desktop-database >/dev/null && update-desktop-database "$apps" 2>/dev/null || true
+  echo "Generated $count launcher entries in $apps (thumbnails in $thumbs)"
+}
+
+# Wire up the per-workspace swapper: inject the mpv IPC socket option into the
+# mpvpaperWallpaper plugin (one input-ipc-server per socket dir), restart DMS
+# once so mpv opens the socket, then enable the systemd swapper service.
+# NOTE: customMpvOptions is a single global string shared by all monitors, so
+# the injected socket path is fixed. This is correct for a single-monitor setup;
+# multi-monitor would need per-monitor sockets (not currently supported here).
+ws_setup() {
+  [ -f "$PLUGIN_SETTINGS" ] || { echo "No plugin settings: $PLUGIN_SETTINGS" >&2; return 1; }
+  local sockdir="${WE_MPV_SOCK_DIR:-/tmp}"
+  local first_mon
+  first_mon="$(hyprctl monitors -j 2>/dev/null | python3 -c 'import json,sys;m=json.load(sys.stdin);print(m[0]["name"] if m else "")')"
+  [ -n "$first_mon" ] || { echo "Could not detect a monitor" >&2; return 1; }
+  local sock="$sockdir/mpvpaper-$first_mon.sock"
+
+  cp -f "$PLUGIN_SETTINGS" "$PLUGIN_SETTINGS.bak"
+  WE_SOCK="input-ipc-server=$sock" python3 - "$PLUGIN_SETTINGS" <<'PY'
+import json, os, sys
+p = sys.argv[1]; opt = os.environ["WE_SOCK"]
+d = json.load(open(p))
+m = d.setdefault("mpvpaperWallpaper", {})
+cur = m.get("customMpvOptions", "") or ""
+# replace any existing input-ipc-server token, else append
+toks = [t for t in cur.split() if not t.startswith("input-ipc-server=")]
+toks.append(opt)
+m["customMpvOptions"] = " ".join(toks).strip()
+json.dump(d, open(p, "w"), indent=2)
+print("customMpvOptions ->", m["customMpvOptions"])
+PY
+
+  echo "Restarting dms.service so mpv opens the IPC socket..."
+  systemctl --user restart dms.service
+  mkdir -p "$HOME/.config/we-wallpaper"
+  [ -f "$HOME/.config/we-wallpaper/workspaces.conf" ] || cat > "$HOME/.config/we-wallpaper/workspaces.conf" <<EOF
+# per-workspace video wallpaper map
+# format:  <workspace><TAB><video>   or   <monitor>:<workspace><TAB><video>
+# 'default' covers unmapped workspaces. Edit paths to taste.
+default	$DIR/
+EOF
+  systemctl --user daemon-reload
+  systemctl --user enable --now we-wallpaper-ws.service
+  echo "Per-workspace swapper enabled. Socket: $sock"
+  echo "Edit ~/.config/we-wallpaper/workspaces.conf to map workspaces -> videos."
+}
+
+# --- long options (act and exit) ---
+case "${1:-}" in
+  --refresh)  refresh_titles; exit $? ;;
+  --sync)     sync_videos;    exit $? ;;
+  --desktop)  gen_desktop;    exit $? ;;
+  --ws-setup) ws_setup;       exit $? ;;
+  --set-ws)
+    shift
+    [ -n "${1:-}" ] || { echo "--set-ws needs a video path" >&2; exit 1; }
+    set_ws "$1" "${2:-}"
+    exit 0 ;;
+  --set)
+    shift
+    [ -n "${1:-}" ] || { echo "--set needs a video path" >&2; exit 1; }
+    apply_video "$1" "${2:-}"
+    command -v notify-send >/dev/null && notify-send "Video Wallpaper" "$(basename "$1")" || true
+    exit 0 ;;
+esac
+
+while getopts "m:trsh" opt; do
+  case "$opt" in
+    m) MONITOR="$OPTARG" ;;
+    t) LIST_ONLY=1 ;;
+    r) refresh_titles; exit $? ;;
+    s) sync_videos; exit $? ;;
+    h) sed -n '2,17p' "$0"; exit 0 ;;
+    *) exit 1 ;;
+  esac
+done
+
+[ -d "$DIR" ] || { echo "No wallpaper dir: $DIR" >&2; exit 1; }
+
+# Build "Display Title -> fullpath" map.
+mapfile -t FILES < <(find "$DIR" -maxdepth 1 -type f \
+  \( -iname '*.mp4' -o -iname '*.webm' -o -iname '*.mkv' -o -iname '*.avi' -o -iname '*.mov' \) \
+  | sort)
+[ "${#FILES[@]}" -gt 0 ] || { echo "No videos in $DIR" >&2; exit 1; }
+
+declare -A MAP
+menu=""
+for f in "${FILES[@]}"; do
+  base="$(basename "$f")"
+  id="${base%%_*}"                    # leading workshop id, if any
+  label=""
+  case "$id" in
+    [0-9]*) label="$(title_for_id "$id")" ;;   # prefer real WE title
+  esac
+  if [ -z "$label" ]; then            # fallback: cleaned filename
+    label="${base%.*}"; label="${label#[0-9]*_}"
+  fi
+  key="$label"; i=2
+  while [ -n "${MAP[$key]:-}" ]; do key="$label ($i)"; i=$((i+1)); done
+  MAP["$key"]="$f"
+  menu+="$key"$'\n'
+done
+
+if [ "${LIST_ONLY:-0}" = 1 ]; then
+  for k in "${!MAP[@]}"; do printf '%s\t%s\n' "$k" "${MAP[$k]}"; done | sort
+  exit 0
+fi
+
+choice="$(printf '%s' "$menu" | rofi -dmenu -i -p 'Video Wallpaper' -no-custom)" || exit 0
+[ -n "$choice" ] || exit 0
+path="${MAP[$choice]:-}"
+[ -n "$path" ] || { echo "No match for: $choice" >&2; exit 1; }
+
+apply_video "$path" "$MONITOR"
+command -v notify-send >/dev/null && notify-send "Video Wallpaper" "$choice" || true

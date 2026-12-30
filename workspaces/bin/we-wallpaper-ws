@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+"""
+we-wallpaper-ws — per-workspace video wallpaper swapper for Hyprland + DMS.
+
+Listens to Hyprland's event socket (.socket2.sock) and, on every workspace
+switch, tells the running mpvpaper's mpv IPC socket to `loadfile` the video
+mapped to that workspace. This is a LIVE swap on the existing mpvpaper process
+(no DMS restart, no flicker) — it does NOT touch DMS plugin settings.
+
+Requirements (set up by `we-wallpaper --ws-setup`):
+  - The mpvpaperWallpaper plugin must launch mpv with an input-ipc-server
+    socket. We look for it at $WE_MPV_SOCK_DIR/mpvpaper-<MONITOR>.sock, falling
+    back to /tmp/mpvpaper-<MONITOR>.sock (matches customMpvOptions injection).
+
+Config: ~/.config/we-wallpaper/workspaces.conf
+  Lines of:  <workspace_id> <TAB> <video_path>          (applies to all monitors)
+         or:  <monitor>:<workspace_id> <TAB> <video_path> (one monitor)
+  Blank lines and lines starting with # are ignored.
+  A `default <TAB> <video_path>` line sets the fallback for unmapped workspaces.
+"""
+import json
+import os
+import re
+import socket
+import sys
+import threading
+import time
+
+RUNTIME = os.environ.get("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid())
+SIG = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "")
+CONF = os.path.expanduser("~/.config/we-wallpaper/workspaces.conf")
+SOCK_DIR = os.environ.get("WE_MPV_SOCK_DIR", "/tmp")
+THUMBS = os.path.expanduser(os.environ.get("WE_THUMBS_DIR", "~/.cache/we-wallpaper/thumbs"))
+# Re-theme the shell from a still frame on each swap (matugen can't read video).
+# Disable with WE_WS_THEME=0.
+THEME = os.environ.get("WE_WS_THEME", "1") != "0"
+import subprocess
+
+def thumb_for(video):
+    """Path to the still frame used for theming; extract on demand if missing."""
+    base = os.path.basename(video)
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", base)
+    thumb = os.path.join(THUMBS, safe + ".png")
+    if os.path.isfile(thumb) and os.path.getsize(thumb) > 0:
+        return thumb
+    # extract a frame (mirror the main script: 25% in, capped 3s, even height)
+    try:
+        os.makedirs(THUMBS, exist_ok=True)
+        dur = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", video],
+            capture_output=True, text=True, timeout=15).stdout.strip()
+        try:
+            d = float(dur); ts = 0 if d < 1 else min(d * 0.25, 3)
+        except ValueError:
+            ts = 0
+        subprocess.run(["ffmpeg", "-y", "-ss", str(ts), "-i", video, "-vframes", "1",
+                        "-vf", "scale=512:-2", thumb],
+                       capture_output=True, timeout=30)
+        if os.path.isfile(thumb) and os.path.getsize(thumb) > 0:
+            return thumb
+    except Exception as e:
+        sys.stderr.write("thumb extract failed for %s: %s\n" % (base, e))
+    return None
+
+def retheme(monitor, video):
+    """Ask DMS to re-theme from the video's still frame (keeps video playing)."""
+    if not THEME:
+        return
+    thumb = thumb_for(video)
+    if not thumb:
+        return
+    try:
+        # per-monitor mode requires setFor; this only changes the theming
+        # source frame, not the mpvpaper video layer on top.
+        subprocess.run(["dms", "ipc", "call", "wallpaper", "setFor", monitor, thumb],
+                       capture_output=True, timeout=15)
+    except Exception as e:
+        sys.stderr.write("retheme failed on %s: %s\n" % (monitor, e))
+
+def _alive(sock_path):
+    """True if a unix socket exists AND accepts a connection (stale files don't)."""
+    if not os.path.exists(sock_path):
+        return False
+    try:
+        t = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        t.settimeout(0.5)
+        t.connect(sock_path)
+        t.close()
+        return True
+    except OSError:
+        return False
+
+def live_signature():
+    """Return the signature of the RUNNING Hyprland instance.
+
+    The env value is frozen at service start; after a logout/login Hyprland has a
+    new signature and the old one points at a dead socket. Prefer the env value
+    only while its socket exists, else pick the newest live instance dir.
+    """
+    base = os.path.join(RUNTIME, "hypr")
+    env_sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "")
+    if env_sig and _alive(os.path.join(base, env_sig, ".socket2.sock")):
+        return env_sig
+    try:
+        cands = [d for d in os.listdir(base)
+                 if _alive(os.path.join(base, d, ".socket2.sock"))]
+    except OSError:
+        return env_sig
+    if not cands:
+        return env_sig
+    return max(cands, key=lambda d: os.path.getmtime(os.path.join(base, d)))
+
+def refresh_signature():
+    """Point SIG and the env (used by hyprctl) at the live Hyprland instance."""
+    global SIG
+    sig = live_signature()
+    if sig and sig != SIG:
+        sys.stderr.write("hyprland signature -> %s\n" % sig)
+        SIG = sig
+        os.environ["HYPRLAND_INSTANCE_SIGNATURE"] = sig
+    return SIG
+
+def hypr_event_sock():
+    refresh_signature()
+    # Hyprland >=0.40 puts sockets under $XDG_RUNTIME_DIR/hypr/<sig>/
+    p = os.path.join(RUNTIME, "hypr", SIG, ".socket2.sock")
+    if os.path.exists(p):
+        return p
+    # legacy /tmp/hypr/<sig>/
+    p2 = os.path.join("/tmp", "hypr", SIG, ".socket2.sock")
+    return p2 if os.path.exists(p2) else p
+
+def mpv_sock_for(monitor):
+    return os.path.join(SOCK_DIR, "mpvpaper-%s.sock" % monitor)
+
+def load_config():
+    """Return (per_ws, default) where per_ws maps 'mon:ws' or 'ws' -> path."""
+    per_ws, default = {}, None
+    if not os.path.exists(CONF):
+        return per_ws, default
+    with open(CONF) as f:
+        for line in f:
+            line = line.rstrip("\n")
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            # split on first tab (paths may contain spaces)
+            if "\t" in line:
+                key, path = line.split("\t", 1)
+            else:
+                parts = line.split(None, 1)
+                if len(parts) != 2:
+                    continue
+                key, path = parts
+            key, path = key.strip(), os.path.expanduser(path.strip())
+            if key == "default":
+                default = path
+            else:
+                per_ws[key] = path
+    return per_ws, default
+
+# Live config reload: the picker (we-wallpaper --set-ws) rewrites this file
+# while the daemon runs, so re-read it whenever its mtime changes — otherwise
+# the daemon keeps reapplying its stale startup mapping on every workspace
+# switch and clobbers the picker's change.
+_cfg_mtime = 0
+_per_ws = {}
+_default = None
+
+def _config_mtime():
+    try:
+        return os.path.getmtime(CONF)
+    except OSError:
+        return 0
+
+def maybe_reload_config():
+    global _cfg_mtime, _per_ws, _default
+    m = _config_mtime()
+    if m != _cfg_mtime:
+        _cfg_mtime = m
+        _per_ws, _default = load_config()
+        _last.clear()  # force re-apply so the edited mapping takes effect now
+        sys.stderr.write("config reloaded (mtime changed)\n")
+
+def monitors():
+    """name -> active workspace id, via hyprctl."""
+    try:
+        out = os.popen("hyprctl monitors -j").read()
+        data = json.loads(out)
+        return {m["name"]: m.get("activeWorkspace", {}).get("id") for m in data}
+    except Exception:
+        return {}
+
+def resolve(monitor, ws, per_ws, default):
+    """Pick the video for (monitor, workspace) with precedence."""
+    for key in ("%s:%s" % (monitor, ws), str(ws)):
+        if key in per_ws:
+            return per_ws[key]
+    return default
+
+def mpv_command(sock_path, cmd):
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(1.0)
+        s.connect(sock_path)
+        s.sendall((json.dumps({"command": cmd}) + "\n").encode())
+        time.sleep(0.05)
+        try:
+            s.recv(4096)
+        except Exception:
+            pass
+        s.close()
+        return True
+    except Exception as e:
+        sys.stderr.write("mpv ipc (%s) failed: %s\n" % (sock_path, e))
+        return False
+
+_last = {}  # monitor -> last path we set (avoid redundant loadfile)
+_lock = threading.Lock()  # apply() runs from the event loop and the socket watcher
+
+def apply(monitor, ws, per_ws, default):
+    path = resolve(monitor, ws, per_ws, default)
+    if not path:
+        return
+    with _lock:
+        if _last.get(monitor) == path:
+            return
+        sock = mpv_sock_for(monitor)
+        if not os.path.exists(sock):
+            return
+        if not mpv_command(sock, ["loadfile", path]):
+            return
+        _last[monitor] = path
+    sys.stderr.write("ws %s on %s -> %s\n" % (ws, monitor, os.path.basename(path)))
+    retheme(monitor, path)
+
+def _sock_id(sock_path):
+    """Identity of a live mpv socket (inode + ctime), or None if not accepting yet."""
+    if not _alive(sock_path):
+        return None
+    try:
+        st = os.stat(sock_path)
+        return (st.st_ino, st.st_ctime)
+    except OSError:
+        return None
+
+def watch_mpv_sockets():
+    """Re-apply when an mpvpaper socket comes up or is replaced.
+
+    At login (and on every DMS restart) mpvpaper starts with the plugin's
+    default video and opens its IPC socket some time after this daemon is
+    already running, so the startup loadfile is refused. Without this the
+    mapped video only returns after the next workspace switch.
+    """
+    seen = {}
+    while True:
+        for mon, ws in monitors().items():
+            sid = _sock_id(mpv_sock_for(mon))
+            # first sighting of a socket initial_sync already used: nothing to do
+            first_ok = mon not in seen and mon in _last
+            if sid and sid != seen.get(mon) and ws is not None and not first_ok:
+                time.sleep(1)  # let mpvpaper finish loading its own file first
+                with _lock:
+                    _last.pop(mon, None)
+                maybe_reload_config()
+                apply(mon, ws, _per_ws, _default)
+            seen[mon] = sid
+        time.sleep(1)
+
+def initial_sync(per_ws, default):
+    for mon, ws in monitors().items():
+        if ws is not None:
+            apply(mon, ws, per_ws, default)
+
+def main():
+    global _cfg_mtime, _per_ws, _default
+    _per_ws, _default = load_config()
+    _cfg_mtime = _config_mtime()
+    sys.stderr.write("we-wallpaper-ws: listening on %s\n" % hypr_event_sock())
+    initial_sync(_per_ws, _default)
+    threading.Thread(target=watch_mpv_sockets, daemon=True).start()
+
+    # workspace>>ID   |   focusedmon>>MON,WS   |   workspacev2>>ID,NAME
+    while True:
+        # re-resolve every (re)connect: a logout/login gives Hyprland a new signature
+        ev = hypr_event_sock()
+        try:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.connect(ev)
+        except Exception as e:
+            sys.stderr.write("cannot connect event socket, retrying: %s\n" % e)
+            time.sleep(2)
+            continue
+        buf = ""
+        try:
+            while True:
+                data = s.recv(4096)
+                if not data:
+                    break
+                buf += data.decode(errors="ignore")
+                while "\n" in buf:
+                    line, buf = buf.split("\n", 1)
+                    maybe_reload_config()
+                    handle_event(line, _per_ws, _default)
+        except Exception as e:
+            sys.stderr.write("event loop error: %s\n" % e)
+        finally:
+            s.close()
+        # On reconnect, mpvpaper may be a fresh process (DMS restart): clear the
+        # cache so the current workspace re-applies, and reload config edits.
+        _last.clear()
+        _per_ws, _default = load_config()
+        _cfg_mtime = _config_mtime()
+        initial_sync(_per_ws, _default)
+        time.sleep(1)
+
+def handle_event(line, per_ws, default):
+    if ">>" not in line:
+        return
+    name, _, payload = line.partition(">>")
+    if name in ("workspace", "workspacev2"):
+        ws = payload.split(",")[0].strip()
+        # active monitor = the focused one
+        focused = None
+        for mon, aws in monitors().items():
+            if str(aws) == str(ws):
+                focused = mon
+                break
+        if focused:
+            apply(focused, ws, per_ws, default)
+        else:
+            # fall back: apply to all monitors currently on this ws
+            for mon, aws in monitors().items():
+                apply(mon, aws, per_ws, default)
+    elif name == "focusedmon":
+        # payload: MONITORNAME,WORKSPACENAME
+        parts = payload.split(",")
+        if len(parts) >= 2:
+            mon = parts[0].strip()
+            mons = monitors()
+            ws = mons.get(mon)
+            if ws is not None:
+                apply(mon, ws, per_ws, default)
+
+if __name__ == "__main__":
+    main()

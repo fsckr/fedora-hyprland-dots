@@ -1,0 +1,13 @@
+{
+  "dmsScreenshot": {
+    "enabled": true
+  },
+  "mpvpaperWallpaper": {
+    "enabled": true,
+    "monitorPaths": {
+      "Virtual-1": "~/Videos/Wallpapers/beach-rock.mp4"
+    },
+    "generateStaticWallpaper": true,
+    "customMpvOptions": "input-ipc-server=/tmp/mpvpaper-Virtual-1.sock"
+  }
+}
