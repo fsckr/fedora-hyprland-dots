@@ -1,6 +1,6 @@
 -- Minimal Neovim config that follows the DMS (matugen) theme live.
 -- DMS writes ~/.config/nvim/colors/dms.lua + lua/lualine/themes/dms.lua on every
--- theme change; base46 (AvengeMedia) renders them and hot-reloads.
+-- theme change; base46 (Dux Labs) renders them and hot-reloads.
 
 local lazypath = vim.fn.stdpath("data") .. "/lazy/lazy.nvim"
 if not vim.uv.fs_stat(lazypath) then
@@ -14,7 +14,7 @@ vim.opt.termguicolors = true
 vim.opt.number = true
 
 require("lazy").setup({
-  { "AvengeMedia/base46", lazy = false, priority = 1000, opts = {} },
+  { "duxlabs-dev/base46", lazy = false, priority = 1000, opts = {} },
   { "nvim-lualine/lualine.nvim", opts = { options = { theme = "dms" } } },
 }, { ui = { border = "rounded" } })
 

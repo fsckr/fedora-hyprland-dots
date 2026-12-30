@@ -3,7 +3,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 miss=""; for b in python3 ffmpeg magick quickshell mpvpaper hyprctl; do command -v "$b" >/dev/null || miss="$miss $b"; done
-[ -z "$miss" ] || { echo "missing:$miss  -> sudo dnf install -y python3 ImageMagick"; exit 1; }
+[ -z "$miss" ] || { echo "missing:$miss  -> sudo dnf install -y python3 ImageMagick quickshell"; exit 1; }
 
 # scripts + picker
 mkdir -p ~/.local/bin ~/.local/share ~/.config/systemd/user ~/.config/we-wallpaper

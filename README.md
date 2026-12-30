@@ -1,6 +1,6 @@
 # fedora-hyprland-dots
 
-My Hyprland + [DankMaterialShell](https://github.com/AvengeMedia/DankMaterialShell) setup for Fedora 44: a Lua Hyprland config, DMS bar and settings, video wallpapers that re-theme the bar, GTK/Qt apps and Neovim, a different video on every workspace, and window shaders.
+My Hyprland + [Dux Modular Shell](https://github.com/duxlabs-dev/dux-shell) (DMS, formerly DankMaterialShell) setup for Fedora 44: a Lua Hyprland config, DMS bar and settings, video wallpapers that re-theme the bar, GTK/Qt apps and Neovim, a different video on every workspace, and window shaders.
 
 **Full walkthrough, from a minimal Fedora install to the finished desktop:**
 https://chm0d.com/2026/12/30/fedora-44-hyprland-install-guide/
@@ -18,14 +18,16 @@ git clone https://github.com/fsckr/fedora-hyprland-dots ~/bundle
 ~/bundle/workspaces/install-ws.sh         # a different video per workspace + SUPER+SHIFT+Y picker
 ```
 
-`install.sh` copies your existing `~/.config/hypr` and `~/.config/DankMaterialShell` to `*.pre-bundle.<timestamp>` before touching anything.
+It needs DMS 2.x from the `duxlabs` COPRs; the old `avengemedia` ones are deprecated.
+
+`install.sh` copies your existing `~/.config/hypr` and `~/.config/dms` to `*.pre-bundle.<timestamp>` before touching anything.
 
 ## What's in here
 
 | Path | What it is |
 | --- | --- |
 | `hypr/` | Hyprland config in Lua (`hyprland.lua` + `dms/*.lua`) and the HyprWindowShade shaders |
-| `DankMaterialShell/settings.json` | DMS bar layout and theme settings |
+| `dms/settings.json` | DMS bar layout and theme settings |
 | `install.sh` | Installs the two above, plus three DMS plugins from the DMS plugin registry |
 | `wallpaper/` | Starter video download and the mpvpaper wallpaper setup |
 | `workspaces/` | `we-wallpaper-ws` (per-workspace video swapper), `we-picker`, and QS Wallpaper Picker |
@@ -38,4 +40,4 @@ On NVIDIA, uncomment the lines marked `[Arch/NVIDIA only]` in `hypr/dms/env.lua`
 - My config and scripts: MIT, see [LICENSE](LICENSE).
 - `workspaces/qs-wallpaper-picker/`: QS Wallpaper Picker by Magetsu, MIT (its own LICENSE file is included).
 - DMS plugins, installed from the registry by `install.sh` and **not included here**: [mpvpaper Video Wallpaper](https://github.com/kanghengliu/dms-mpvpaper) by kanghengliu, [DMS Screenshot](https://github.com/JDKamalakar/DMS-Screenshot) by JDKamalakar, and [Wallpaper Carousel](https://github.com/motor-dev/wallpaperCarousel) by yngwe.
-- Built on [Hyprland](https://hypr.land), [DankMaterialShell](https://github.com/AvengeMedia/DankMaterialShell), [mpvpaper](https://github.com/GhostNaN/mpvpaper), [HyprWindowShade](https://github.com/ManofJELLO/HyprWindowShade) and [matugen](https://github.com/InioX/matugen).
+- Built on [Hyprland](https://hypr.land), [Dux Modular Shell](https://github.com/duxlabs-dev/dux-shell), [mpvpaper](https://github.com/GhostNaN/mpvpaper), [HyprWindowShade](https://github.com/ManofJELLO/HyprWindowShade) and [matugen](https://github.com/InioX/matugen).

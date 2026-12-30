@@ -1,4 +1,4 @@
--- DMS Window Rules — managed by DankMaterialShell
+-- DMS Window Rules — managed by DMS
 -- Do not edit manually; changes may be overwritten
 
 -- DMS-RULE: id=dms_rule_0, name=

@@ -6,7 +6,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 ts="$(date +%Y%m%d-%H%M%S)"
 
 # 1. Back up whatever `dms setup` wrote
-for d in ~/.config/hypr ~/.config/DankMaterialShell; do
+for d in ~/.config/hypr ~/.config/dms; do
   [ -e "$d" ] && cp -a "$d" "$d.pre-bundle.$ts" && echo "backup: $d.pre-bundle.$ts"
 done
 
@@ -19,8 +19,9 @@ cp "$here"/hypr/shaders/*.glsl ~/.config/hypr/shaders/
 
 # 3. DMS settings (stop DMS first, or it overwrites settings.json from memory)
 systemctl --user stop dms.service || true
-mkdir -p ~/.config/DankMaterialShell
-cp "$here"/DankMaterialShell/settings.json ~/.config/DankMaterialShell/
+# DMS 2.x keeps its settings in ~/.config/dms (1.x used ~/.config/DankMaterialShell)
+mkdir -p ~/.config/dms
+cp "$here"/dms/settings.json ~/.config/dms/
 systemctl --user start dms.service
 
 # 3b. DMS plugins, from the DMS plugin registry (they belong to their authors and aren't copied here)

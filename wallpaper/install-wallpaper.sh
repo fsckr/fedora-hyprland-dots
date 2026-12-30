@@ -12,7 +12,7 @@ mon="${1:-$(hyprctl monitors -j | python3 -c 'import json,sys;m=json.load(sys.st
 [ -n "$mon" ] || { echo "could not detect a monitor (run inside Hyprland, or pass the name: $0 DP-2)"; exit 1; }
 echo "--- monitor: $mon"
 
-d=~/.config/DankMaterialShell
+d=~/.config/dms
 # Starting video: the first one in ~/Videos/Wallpapers, alphabetically.
 vid="$(find "$HOME/Videos/Wallpapers" -maxdepth 1 -type f \( -iname '*.mp4' -o -iname '*.webm' -o -iname '*.mkv' \) | sort | head -1)"
 echo "--- video: $vid"

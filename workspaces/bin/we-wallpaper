@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# we-wallpaper — pick a VIDEO wallpaper and apply it via the DankMaterialShell
+# we-wallpaper — pick a VIDEO wallpaper and apply it via the DMS
 # mpvpaperWallpaper plugin (NOT the image-only `dms ipc call wallpaper set`,
 # which feeds matugen an .mp4 and triggers "Theme Worker Failed").
 #
@@ -24,7 +24,7 @@ set -euo pipefail
 DIR="${WE_WALLPAPER_DIR:-$HOME/Videos/Wallpapers}"
 TITLES="${WE_WALLPAPER_TITLES:-$HOME/.local/share/we-wallpaper-titles.tsv}"
 WORKSHOP="${WE_WORKSHOP_DIR:-$HOME/.local/share/Steam/steamapps/workshop/content/431960}"
-PLUGIN_SETTINGS="${WE_PLUGIN_SETTINGS:-$HOME/.config/DankMaterialShell/plugin_settings.json}"
+PLUGIN_SETTINGS="${WE_PLUGIN_SETTINGS:-$HOME/.config/dms/plugin_settings.json}"
 MONITOR=""
 
 # Look up the Wallpaper Engine title for a workshop ID (empty if unknown).

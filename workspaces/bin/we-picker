@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Launch the qs-wallpaper-picker against the WE video library, integrated with
-# DankMaterialShell (apply routes through `we-wallpaper --set-ws`).
+# DMS (apply routes through `we-wallpaper --set-ws`).
 set -euo pipefail
 export QS_WALLPAPER_DIR="${QS_WALLPAPER_DIR:-$HOME/Videos/Wallpapers}"
 export QS_WALLPAPER_ENABLE_ML4W=0
