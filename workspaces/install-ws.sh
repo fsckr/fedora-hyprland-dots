@@ -35,6 +35,9 @@ cut -f2 "$c" | grep '^/' | while IFS= read -r v; do [ -f "$v" ] && echo "ok   $v
 
 # re-enable the picker bind that hypr/dms/binds.lua ships commented out
 sed -i 's|^-- \[not on Fedora yet\] \(hl.bind(mainMod .. " + SHIFT + Y".*we-picker.*\)$|\1|' ~/.config/hypr/dms/binds.lua
+# window rule: the picker opens as a floating full-width strip instead of a tiled window
+cp "$here/picker.lua" ~/.config/hypr/dms/picker.lua
+grep -qF 'require("dms.picker")' ~/.config/hypr/hyprland.lua || printf '\nrequire("dms.picker")      -- wallpaper picker window rule (added by install-ws.sh)\n' >> ~/.config/hypr/hyprland.lua
 hyprctl reload >/dev/null
 
 # the mpv IPC socket is already in plugin_settings.json (step 7.2); just start the daemon
