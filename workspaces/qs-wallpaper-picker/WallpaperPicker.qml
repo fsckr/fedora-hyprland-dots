@@ -35,7 +35,8 @@ Item {
     // --- Responsive Scaling Logic ---
     Scaler {
         id: scaler
-        currentWidth: Screen.width
+        // Cap by height too, or thumbnails fill the whole screen on an ultrawide
+        currentWidth: Math.min(Screen.width, Screen.height * 2.2)
     }
     
     function s(val) { 
@@ -1219,6 +1220,8 @@ Item {
         
         opacity: window.isReady ? 1.0 : 0.0
         anchors.margins: window.isReady ? 0 : window.s(40) 
+        // Thumbnails lean left; run past the right edge so the last one still reaches it
+        anchors.rightMargin: Math.round(window.itemHeight * window.skewFactor)
         
         Behavior on opacity { NumberAnimation { duration: window.anim(600); easing.type: Easing.OutQuart } }
         Behavior on anchors.margins { NumberAnimation { duration: window.anim(700); easing.type: Easing.OutExpo } }
@@ -1230,7 +1233,9 @@ Item {
         interactive: !window.isScrollingBlocked && !window.isApplying
         cacheBuffer: 2000
 
-        highlightRangeMode: ListView.StrictlyEnforceRange
+        // ApplyRange stops scrolling at both ends, so the strip stays full instead of
+        // leaving half the screen empty beside the first and last wallpaper
+        highlightRangeMode: ListView.ApplyRange
         preferredHighlightBegin: (width / 2) - ((window.itemWidth * 1.5 + window.spacing) / 2)
         preferredHighlightEnd: (width / 2) + ((window.itemWidth * 1.5 + window.spacing) / 2)
         
@@ -1266,8 +1271,11 @@ Item {
             NumberAnimation { property: "x"; duration: window.anim(400); easing.type: Easing.OutCubic }
         }
 
-        header: Item { width: Math.max(0, (view.width / 2) - ((window.itemWidth * 1.5) / 2)) }
-        footer: Item { width: Math.max(0, (view.width / 2) - ((window.itemWidth * 1.5) / 2)) }
+        // Only pad when there are too few wallpapers to fill the width, to centre them
+        readonly property real sidePadding: Math.max(0, (width - window.itemWidth * 1.5 - window.spacing
+            - (window.visibleItemCount - 1) * (window.itemWidth * 0.5 + window.spacing)) / 2)
+        header: Item { width: view.sidePadding }
+        footer: Item { width: view.sidePadding }
 
         model: window.activeModel
 
