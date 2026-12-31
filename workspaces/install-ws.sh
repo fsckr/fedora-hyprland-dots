@@ -11,6 +11,9 @@ install -m755 "$here"/bin/* ~/.local/bin/
 rm -rf ~/.local/share/qs-wallpaper-picker
 cp -r "$here/qs-wallpaper-picker" ~/.local/share/
 chmod +x ~/.local/share/qs-wallpaper-picker/scripts/*.sh
+# the picker git-ignores its own Settings.qml, so a fresh clone only has the example
+p=~/.local/share/qs-wallpaper-picker/config
+[ -f "$p/Settings.qml" ] || cp "$p/Settings.qml.example" "$p/Settings.qml"
 cp "$here/systemd/we-wallpaper-ws.service" ~/.config/systemd/user/
 
 # workspace map (backup any existing one): ws1..N = the videos in ~/Videos/Wallpapers
