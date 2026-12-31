@@ -31,7 +31,7 @@ It needs DMS 2.x from the `duxlabs` COPRs; the old `avengemedia` ones are deprec
 | `install.sh` | Installs the two above, plus three DMS plugins from the DMS plugin registry |
 | `wallpaper/` | Starter video download and the mpvpaper wallpaper setup |
 | `workspaces/` | `we-wallpaper-ws` (per-workspace video swapper), `we-picker`, and QS Wallpaper Picker |
-| `nvim/init.lua` | Neovim config that follows the DMS colours |
+| `nvim/init.lua` | Neovim config that follows the DMS colors |
 
 On NVIDIA, uncomment the lines marked `[Arch/NVIDIA only]` in `hypr/dms/env.lua`. To force a resolution or refresh rate, edit `hypr/dms/monitor.lua`.
 
