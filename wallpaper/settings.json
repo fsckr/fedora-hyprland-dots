@@ -49,7 +49,7 @@
   "matugenTemplateNeovim": true,
   "matugenTemplateWezterm": false,
   "matugenTemplateDgop": false,
-  "matugenTemplateKcolorscheme": false,
+  "matugenTemplateKcolorscheme": true,
   "matugenTemplateVscode": false,
   "matugenTemplateEmacs": false,
   "matugenTemplateZed": false,
